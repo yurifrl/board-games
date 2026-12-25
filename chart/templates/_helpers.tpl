@@ -10,7 +10,7 @@ Workflow so the two modes never drift. Callers add SYNC_ONCE for one-shot runs.
 - name: SYNC_INTERVAL_MS
   value: {{ (mul .Values.worker.intervalSeconds 1000) | quote }}
 - name: OBSIDIAN_API_URL
-  value: {{ .Values.obsidianApiUrl | default "https://obsidian.default.svc:27124" | quote }}
+  value: {{ .Values.obsidianApiUrl | quote }}
 - name: OBSIDIAN_INVENTORY_FOLDER
   value: {{ .Values.worker.inventoryFolder | quote }}
 - name: OBSIDIAN_USERS_NOTE

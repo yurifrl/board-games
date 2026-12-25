@@ -1,35 +1,25 @@
-# board-games chart
+# Board Games Helm chart
 
-Public board-game catalog. The **image is public** (code only) — all private
-data arrives at runtime:
+The catalog serves data from a shared PVC mounted at `/data`. Only the sync
+jobs and the optional admin UI need access to Obsidian. The catalog keeps
+serving the last successful sync when Obsidian is unavailable.
 
-- **Inventory** — a `git-sync` sidecar pulls the private repo into an `emptyDir`;
-  the app reads `<repo>/<gitSync.subPath>`. See `examples/inventory/` for the
-  `.md` frontmatter format (`bgg/id`, `ludopedia/id`, `price`, ...).
-- **Covers** — a `cover-sync` sidecar runs the idempotent cover tool on a loop,
-  writing full-res covers into a **PVC** cache (`/cache/covers`). Survives
-  restarts; only fetches what's missing/upgradable.
-- **Roles** — non-secret `whitelistConfig` (values) → ConfigMap.
-- **Users + secrets** — a Secret (`secretName`, default `board-games`).
+## Obsidian connection
 
-## What the USER provides (Secret `board-games`)
+Set `obsidianApiUrl` to the Obsidian Local REST API base URL without a trailing
+slash. The default, `http://obsidian.obsidian.svc:27124`, reaches the in-cluster
+proxy. The browser desktop on port 3000 is a separate endpoint.
 
-| Key | What |
-|-----|------|
-| `GITSYNC_PASSWORD` | GitHub **PAT** with read access to the inventory repo |
-| `AUTH_SECRET` | `openssl rand -hex 32` |
-| `users` (+ per-user keys) | `role:identifier=password` (e.g. `admin:you@x.com=pw`) |
-| `WHATSAPP_NUMBER` | optional |
+The chart passes this value as `OBSIDIAN_API_URL` to the startup sync, worker,
+admin UI and both Argo WorkflowTemplates. Store `OBSIDIAN_API_KEY` and
+`AUTH_SECRET` in the Secret named by `secretName` (default `board-games`).
 
-Plus set `gitSync.repo`, `gitSync.subPath`, `hosts`, `baseUrl` in values.
+## Inventory sync
 
-## Volumes
+Set `worker.inventoryFolder` and `worker.usersNote` to paths inside the vault.
+See [example inventory notes](examples/inventory/) for the frontmatter format.
 
-| Mount | Type | Holds |
-|-------|------|-------|
-| `/git` | emptyDir | git-synced repo (inventory) |
-| `/cache` | **PVC** | cover cache + `tmp-users.jsonl` (idempotent) |
-| `/config` | ConfigMap | role config |
-| `/secrets` | Secret | users + AUTH_SECRET |
-
-The image carries no inventory, covers, or credentials — safe to publish publicly.
+- By default the worker polls every `worker.intervalSeconds` seconds.
+- Set `worker.workflow.enabled=true` to replace polling with an Argo Workflow
+  triggered by successful vault syncs in `worker.workflow.obsidianNamespace`.
+- In either mode, `worker.syncOnStart` controls the one-time sync on pod startup.

@@ -26,6 +26,10 @@ admin:
   enabled: true
   port: 8081
 
+# In-cluster REST proxy used by the sync worker, workflows and admin UI.
+# For an external Obsidian instance, override this with the plugin base URL.
+obsidianApiUrl: http://obsidian.obsidian.svc:27124
+
 # ── worker sidecar: syncs from the Obsidian Local REST API ───────────────────
 worker:
   intervalSeconds: 300

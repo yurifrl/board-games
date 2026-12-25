@@ -110,8 +110,8 @@ sale_price: "R$ 250,00"   # optional; falls back to `price`
 | `AUTH_SECRET` | — | HMAC secret for session cookies (generate: `openssl rand -hex 32`) |
 | `BASE_URL` | `http://localhost:3000` | Public base URL (cookie Secure flag auto-set on https) |
 | `WHATSAPP_NUMBER` | — | WhatsApp number in international format, digits only |
-| `OBSIDIAN_API_URL` | `https://localhost:27124` | Obsidian Local REST API URL (worker only) |
-| `OBSIDIAN_API_KEY` | — | Obsidian API key (worker only) |
+| `OBSIDIAN_API_URL` | — | Obsidian Local REST API base URL for sync and admin |
+| `OBSIDIAN_API_KEY` | — | Obsidian API key for sync and admin |
 | `OBSIDIAN_INVENTORY_FOLDER` | `Yuri/Resources/Board Games/Inventory` | Vault folder (worker) |
 | `OBSIDIAN_USERS_NOTE` | `Yuri/Resources/Board Games/Users.md` | Users note path (worker) |
 | `SYNC_INTERVAL_MS` | `300000` | Worker poll interval (worker only) |
@@ -127,7 +127,7 @@ bun run dev                                # app reads from ./data
 ```
 
 The worker needs the Obsidian Local REST API plugin running (default port 27124)
-and `OBSIDIAN_API_KEY` set (or hardcoded as a fallback in `src/worker/obsidian.ts`).
+and both `OBSIDIAN_API_URL` (e.g. `https://localhost:27124`) and `OBSIDIAN_API_KEY` set.
 
 ### Worker (sync catalog + covers)
 
@@ -193,10 +193,10 @@ Parameters: `all` (`true`/`false`, default `true` — every game) and `name`
 
 ## Deploy (k8s)
 
-The `chart/` deploys two containers sharing one PVC (`/data`): the worker
-(populates the volume) and the app (reads from it). Secrets (`OBSIDIAN_API_KEY`,
-`AUTH_SECRET`, optional Ludopedia creds) come from a Secret named
-`secretName`. See `chart/values.yaml`.
+The [Helm chart](chart/README.md) sets `OBSIDIAN_API_URL` from `obsidianApiUrl`
+for startup sync, the worker, Argo Workflows and the admin UI. The catalog reads
+the synced data from `/data`. The Secret named by `secretName` supplies
+`OBSIDIAN_API_KEY`, `AUTH_SECRET` and optional provider credentials.
 
 ## Endpoints
 
