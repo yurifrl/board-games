@@ -124,30 +124,23 @@ async function syncSlots(): Promise<void> {
   console.log(`  calendar: ${slots.length} events (${open} open blocks, ${slots.length - open} booked)`);
 }
 
-async function cycle(): Promise<void> {
+async function step(name: string, fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn();
+  } catch (e) {
+    console.error(`  ${name} failed: ${(e as Error).message}`);
+    // A one-shot run that could not save the catalog must not report success.
+    if (SYNC_ONCE && name.startsWith("catalog-")) process.exitCode = 1;
+  }
+}
+
+/** The quick part, seconds: notes and users into the store. This is what makes a
+ * change visible. */
+async function publish(): Promise<Game[]> {
   console.log(`[${new Date().toISOString()}] sync start`);
-  const step = async (name: string, fn: () => Promise<void>) => {
-    try {
-      await fn();
-    } catch (e) {
-      console.error(`  ${name} failed: ${(e as Error).message}`);
-      // A one-shot run that could not save the catalog must not report success.
-      if (SYNC_ONCE && name.startsWith("catalog-")) process.exitCode = 1;
-    }
-  };
-
-  const { service, sources } = buildAssetPlatform({
-    dataDir: DATA_DIR,
-    bgg: { bearerToken: env("BGG_BEARER_TOKEN") },
-    ludopedia: { token: env("LUDOPEDIA_ACCESS_TOKEN") || env("LUDOPEDIA_ACESS_TOKEN"), cookie: env("LUDOPEDIA_COOKIE") },
-  });
-
-  // Catalog feeds assets/tint/slots. Each step is isolated so one failure
-  // (e.g. Obsidian down) doesn't block the others.
-  // Restore FIRST: a fresh/lost volume is repopulated from the last-good GCS
-  // backup before any sync attempt, so a fully-down Obsidian still leaves the
-  // site serving last-good data instead of an empty catalog.
   let games: Game[] = [];
+  // Restore FIRST: a fresh/lost volume is repopulated from the last-good GCS
+  // backup before any sync attempt.
   await step("restore", async () => {
     await restoreMissingFiles(openBackupBucket(), DATA_DIR, STORE_BACKUP_FILES);
   });
@@ -160,6 +153,28 @@ async function cycle(): Promise<void> {
     await syncUsers();
     console.log(`  users: synced`);
   });
+  return games;
+}
+
+/** Apply a run's provider data and tint to what is published now, which may be newer. */
+async function ontoPublished(enriched: Game[]): Promise<Game[]> {
+  const byId = new Map(enriched.map((g) => [g.id, g]));
+  const published = await loadCatalog(DATA_DIR, { force: true });
+  if (!published.length) return enriched;
+  return published.map((g) => {
+    const e = byId.get(g.id);
+    return e ? { ...g, tint: e.tint, facts: e.facts, providerData: e.providerData } : g;
+  });
+}
+
+/** The slow part, minutes on a small node: provider data, covers, tint, calendar,
+ * backup. Each step is isolated so one failure doesn't block the others. */
+async function enrich(games: Game[]): Promise<void> {
+  const { service, sources } = buildAssetPlatform({
+    dataDir: DATA_DIR,
+    bgg: { bearerToken: env("BGG_BEARER_TOKEN") },
+    ludopedia: { token: env("LUDOPEDIA_ACCESS_TOKEN") || env("LUDOPEDIA_ACESS_TOKEN"), cookie: env("LUDOPEDIA_COOKIE") },
+  });
   if (games.length) {
     await step("provider-data", () => enrichProviderData(games, {
       dataDir: DATA_DIR,
@@ -168,37 +183,47 @@ async function cycle(): Promise<void> {
     }));
     await step("assets", () => syncAssets(games, service, sources));
     await step("tint", () => enrichTint(games, service));
-    await step("catalog-write", () => writeCatalog(DATA_DIR, games));
+    await step("catalog-write", async () => writeCatalog(DATA_DIR, await ontoPublished(games)));
   }
   // Slots come from the calendar, not Obsidian — sync even if catalog failed.
   await step("slots", () => syncSlots());
-  // Backup LAST: only meaningful after a successful catalog-write above —
-  // never overwrite last-good with a cycle that produced nothing.
+  // Backup LAST, after this cycle's writes.
   await step("backup", () => backupStoreFiles(openBackupBucket(), DATA_DIR, STORE_BACKUP_FILES));
   console.log(`[${new Date().toISOString()}] sync done`);
 }
 
-// One cycle at a time. A request that arrives mid-cycle queues exactly one more.
-let running = false;
-let again = false;
-async function sync(): Promise<void> {
-  if (running) {
-    again = true;
-    return;
-  }
-  running = true;
+// Publishes run one at a time and never wait for enrichment. Enrichment also runs
+// one at a time; only the newest games queued behind it are processed.
+let publishing: Promise<void> = Promise.resolve();
+let queued: Game[] | null = null;
+let enriching = false;
+
+async function drain(): Promise<void> {
+  if (enriching) return;
+  enriching = true;
   try {
-    do {
-      again = false;
-      await cycle().catch((e) => console.error(`sync failed: ${(e as Error).message}`));
-    } while (again);
+    while (queued) {
+      const games = queued;
+      queued = null;
+      await enrich(games).catch((e) => console.error(`enrich failed: ${(e as Error).message}`));
+    }
   } finally {
-    running = false;
+    enriching = false;
   }
 }
 
+function sync(): Promise<void> {
+  publishing = publishing
+    .then(async () => {
+      queued = await publish();
+      void drain();
+    })
+    .catch((e) => console.error(`sync failed: ${(e as Error).message}`));
+  return publishing;
+}
+
 if (SYNC_ONCE) {
-  await cycle();
+  await enrich(await publish());
   await closeDb();
 } else {
   // Cluster-internal only (the event sensor), and all it can do is start a sync.
@@ -207,7 +232,7 @@ if (SYNC_ONCE) {
       port: SYNC_PORT,
       async fetch(req) {
         if (req.method !== "POST" || new URL(req.url).pathname !== "/sync") return new Response("not found\n", { status: 404 });
-        console.log(`[${new Date().toISOString()}] sync requested: ${(await req.text()).slice(0, 200)}${running ? " (queued)" : ""}`);
+        console.log(`[${new Date().toISOString()}] sync requested: ${(await req.text()).slice(0, 200)}`);
         void sync();
         return new Response("ok\n", { status: 202 });
       },
