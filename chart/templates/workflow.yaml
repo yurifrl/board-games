@@ -1,4 +1,4 @@
-{{- if .Values.worker.workflow.enabled }}
+{{- if and .Values.worker.workflow.enabled .Values.worker.workflow.watchVaultSync }}
 {{- $fullname := include "board-games.fullname" . }}
 # ─────────────────────────────────────────────────────────────────────────────
 # Event-driven sync: a push to the vault repo triggers obsidian vault-sync, and

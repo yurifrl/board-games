@@ -42,6 +42,9 @@ worker:
   # obsidian vault-sync (which a push to the vault repo triggers).
   workflow:
     enabled: false
+    # The Sensor that calls the sidecar after each Succeeded vault-sync Workflow.
+    # Turn off when whatever pulls the vault calls POST /sync itself.
+    watchVaultSync: true
     obsidianNamespace: obsidian
 
 # ── persistence: single volume for all state ─────────────────────────────────
