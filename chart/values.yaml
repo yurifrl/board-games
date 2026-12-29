@@ -33,14 +33,13 @@ obsidianApiUrl: http://obsidian.obsidian.svc:27124
 # ── worker sidecar: syncs from the Obsidian Local REST API ───────────────────
 worker:
   intervalSeconds: 300
-  # Run a one-shot catalog sync on every app (re)start via an initContainer.
-  # Non-blocking: a failed sync won't stop the app from serving cached data.
-  syncOnStart: true
+  # The worker sidecar listens here; POST /sync starts a sync at once.
+  syncPort: 8090
   # Vault folder + note the worker reads.
   inventoryFolder: Yuri/Resources/Board Games/Inventory
   usersNote: Yuri/Resources/Board Games/Users.md
-  # When enabled, the sidecar is dropped and the sync runs as an Argo Workflow
-  # triggered after obsidian vault-sync touches the inventory folder.
+  # When enabled, an argo-events Sensor calls the sidecar after every successful
+  # obsidian vault-sync (which a push to the vault repo triggers).
   workflow:
     enabled: false
     obsidianNamespace: obsidian
@@ -49,6 +48,11 @@ worker:
 cache:
   storageClass: longhorn
   size: 1Gi
+
+# ── catalog database ─────────────────────────────────────────────────────────
+# Secret with a DATABASE_URL key (Postgres). Migrations run on startup. Empty =
+# the catalog is kept in DATA_DIR/catalog.json instead.
+databaseSecretName: ""
 
 # ── secrets the USER MUST PROVIDE ────────────────────────────────────────────
 # Secret holding: OBSIDIAN_API_KEY, AUTH_SECRET, (opt) WHATSAPP_NUMBER,

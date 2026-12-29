@@ -9,6 +9,7 @@ Workflow so the two modes never drift. Callers add SYNC_ONCE for one-shot runs.
   value: /data
 - name: SYNC_INTERVAL_MS
   value: {{ (mul .Values.worker.intervalSeconds 1000) | quote }}
+{{- include "board-games.databaseEnv" . }}
 - name: OBSIDIAN_API_URL
   value: {{ .Values.obsidianApiUrl | quote }}
 - name: OBSIDIAN_INVENTORY_FOLDER
@@ -43,5 +44,16 @@ Workflow so the two modes never drift. Callers add SYNC_ONCE for one-shot runs.
   value: {{ .Values.assetsGcsBucket | quote }}
 - name: GOOGLE_APPLICATION_CREDENTIALS
   value: /var/secrets/gcp/key.json
+{{- end }}
+{{- end -}}
+
+{{/* DATABASE_URL, for every container that reads or writes the catalog. */}}
+{{- define "board-games.databaseEnv" -}}
+{{- if .Values.databaseSecretName }}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.databaseSecretName }}
+      key: DATABASE_URL
 {{- end }}
 {{- end -}}

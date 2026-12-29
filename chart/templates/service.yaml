@@ -7,6 +7,17 @@ spec:
   ports:
     - port: {{ .Values.service.port }}
       targetPort: 8080
+---
+# Internal-only: lets the event sensor start a sync.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "board-games.fullname" . }}-worker
+spec:
+  selector: { app: {{ include "board-games.fullname" . }} }
+  ports:
+    - port: {{ .Values.worker.syncPort }}
+      targetPort: sync
 {{- if .Values.admin.enabled }}
 ---
 # Internal-only Service for the cover-studio admin. No Ingress references it, so

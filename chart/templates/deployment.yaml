@@ -4,6 +4,10 @@ metadata:
   name: {{ include "board-games.fullname" . }}
 spec:
   replicas: 1
+  # The data volume attaches to one node at a time, so a rolling update that
+  # lands on another node would wait on the old pod forever.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: {{ include "board-games.fullname" . }}
@@ -16,40 +20,20 @@ spec:
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- if .Values.worker.syncOnStart }}
-      # Best-effort catalog sync on every (re)start, before the app serves.
-      # Non-blocking: if the sync fails (e.g. Obsidian unreachable) the app
-      # still starts on the last-good volume data. The cron/trigger Workflow
-      # keeps it fresh afterwards.
-      initContainers:
-        - name: sync
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["sh", "-c", "bun run src/worker/index.ts || true"]
-          env:
-            - name: SYNC_ONCE
-              value: "1"
-            {{- include "board-games.workerEnv" . | nindent 12 }}
-          volumeMounts:
-            - name: data
-              mountPath: /data
-            {{- if .Values.assetsGcsBucket }}
-            - name: gcs-creds
-              mountPath: /var/secrets/gcp
-              readOnly: true
-            {{- end }}
-          resources: {{ toYaml .Values.resources | nindent 12 }}
-      {{- end }}
       containers:
-        {{- if not .Values.worker.workflow.enabled }}
-        # Worker: polls the Obsidian Local REST API, writes catalog + users +
-        # covers into the shared volume. The app never talks to Obsidian.
-        # (Disabled when worker.workflow.enabled: the sync runs as an Argo
-        # Workflow triggered after obsidian vault-sync instead.)
+        # Worker: syncs from the Obsidian Local REST API on start, every
+        # worker.intervalSeconds, and on POST /sync (the event sensor). The app
+        # never talks to Obsidian.
         - name: worker
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["bun", "run", "src/worker/index.ts"]
+          ports:
+            - name: sync
+              containerPort: {{ .Values.worker.syncPort }}
           env:
+            - name: SYNC_PORT
+              value: {{ .Values.worker.syncPort | quote }}
             {{- include "board-games.workerEnv" . | nindent 12 }}
           volumeMounts:
             - name: data
@@ -60,7 +44,6 @@ spec:
               readOnly: true
             {{- end }}
           resources: {{ toYaml .Values.resources | nindent 12 }}
-        {{- end }}
         # The public catalog app. Reads the volume; also writes the /assets
         # variant cache, so the mount is writable.
         - name: app
@@ -72,6 +55,7 @@ spec:
           env:
             - name: DATA_DIR
               value: /data
+            {{- include "board-games.databaseEnv" . | nindent 12 }}
             - name: BASE_URL
               value: {{ .Values.baseUrl | quote }}
             - name: WHATSAPP_NUMBER
@@ -118,6 +102,7 @@ spec:
           env:
             - name: DATA_DIR
               value: /data
+            {{- include "board-games.databaseEnv" . | nindent 12 }}
             - name: ADMIN_PORT
               value: {{ .Values.admin.port | quote }}
             - name: AUTH_SECRET

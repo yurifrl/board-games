@@ -1,75 +1,12 @@
 {{- if .Values.worker.workflow.enabled }}
 {{- $fullname := include "board-games.fullname" . }}
 # ─────────────────────────────────────────────────────────────────────────────
-# On-demand catalog sync as an Argo Workflow, triggered after the obsidian
-# vault-sync completes AND that sync touched the Board Games inventory folder.
+# Event-driven sync: a push to the vault repo triggers obsidian vault-sync, and
+# each Succeeded vault-sync makes the Sensor call the worker sidecar.
 #
-# Chain: obsidian-vault-sync (obsidian ns) labels its Workflow
-#   board-games-inventory-changed=true  ->  the resource EventSource below
-#   watches obsidian-ns Workflows for that label + Succeeded  ->  the Sensor
-#   submits the board-games-sync WorkflowTemplate here.
-#
-# The sync pod mounts the same RWO `data` PVC the app holds, so it co-locates
-# (podAffinity) with the app pod, matching the deployment's node pin.
+# Chain: GitHub webhook -> obsidian-vault-sync (obsidian ns) -> the resource
+# EventSource below -> Sensor -> POST board-games-worker/sync.
 # ─────────────────────────────────────────────────────────────────────────────
-apiVersion: argoproj.io/v1alpha1
-kind: WorkflowTemplate
-metadata:
-  name: board-games-sync
-  annotations:
-    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
-spec:
-  entrypoint: sync
-  serviceAccountName: {{ $fullname }}-workflow
-  synchronization:
-    mutex:
-      name: board-games-sync
-  activeDeadlineSeconds: 600
-  ttlStrategy:
-    secondsAfterCompletion: 3600
-  templates:
-    - name: sync
-      {{- with .Values.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      affinity:
-        podAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app: {{ $fullname }}
-              topologyKey: kubernetes.io/hostname
-      volumes:
-        - name: data
-          persistentVolumeClaim:
-            claimName: {{ $fullname }}-data
-        {{- if .Values.assetsGcsBucket }}
-        - name: gcs-creds
-          secret:
-            secretName: {{ .Values.gcsSecretName }}
-            items:
-              - key: private_key
-                path: key.json
-        {{- end }}
-      container:
-        image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-        imagePullPolicy: {{ .Values.image.pullPolicy }}
-        command: ["bun", "run", "src/worker/index.ts"]
-        env:
-          - name: SYNC_ONCE
-            value: "1"
-          {{- include "board-games.workerEnv" . | nindent 10 }}
-        volumeMounts:
-          - name: data
-            mountPath: /data
-          {{- if .Values.assetsGcsBucket }}
-          - name: gcs-creds
-            mountPath: /var/secrets/gcp
-            readOnly: true
-          {{- end }}
-        resources: {{ toYaml .Values.resources | nindent 10 }}
----
 apiVersion: argoproj.io/v1alpha1
 kind: EventBus
 metadata:
@@ -118,27 +55,20 @@ spec:
     - name: obsidian-synced
       eventSourceName: {{ $fullname }}-obsidian-watch
       eventName: obsidian-sync
-      # Contract: every Succeeded vault-sync triggers us. The sync's
-      # changed-files annotation is a semicolon-joined FILE list (empty diff
-      # -> ";"), not a folder path, so exact-matching the inventory folder can
-      # never fire. Syncing on every vault-sync is safe: the worker is
-      # idempotent, mutex-serialized, and content-gated (sha256 backup +
-      # fingerprint-deduped assets), and the source EventSource already
-      # filters to Succeeded only.
+      # Every Succeeded vault-sync triggers us, changed or not: the sync is
+      # cheap to repeat, and the worker folds requests that arrive mid-run into
+      # one follow-up run.
   triggers:
     - template:
-        name: submit-board-games-sync
-        argoWorkflow:
-          operation: submit
-          source:
-            resource:
-              apiVersion: argoproj.io/v1alpha1
-              kind: Workflow
-              metadata:
-                generateName: board-games-sync-
-              spec:
-                workflowTemplateRef:
-                  name: board-games-sync
+        name: sync
+        http:
+          url: http://{{ $fullname }}-worker:{{ .Values.worker.syncPort }}/sync
+          method: POST
+          payload:
+            - src:
+                dependencyName: obsidian-synced
+                dataKey: body.metadata.name
+              dest: vaultSync
 ---
 # EventSource: cross-namespace watch of obsidian Workflows (cluster-scoped read).
 apiVersion: v1
@@ -168,62 +98,8 @@ subjects:
     name: {{ $fullname }}-eventsource
     namespace: {{ .Release.Namespace }}
 ---
-# Sensor: submits the sync Workflow in this namespace.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ $fullname }}-sensor
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ $fullname }}-sensor
-rules:
-  - apiGroups: ["argoproj.io"]
-    resources: ["workflows"]
-    verbs: ["create", "get", "list", "watch"]
-  - apiGroups: ["argoproj.io"]
-    resources: ["workflowtemplates"]
-    verbs: ["get", "list"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $fullname }}-sensor
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ $fullname }}-sensor
-subjects:
-  - kind: ServiceAccount
-    name: {{ $fullname }}-sensor
-    namespace: {{ .Release.Namespace }}
----
-# Workflow pods: write workflowtaskresults.
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $fullname }}-workflow
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ $fullname }}-workflow
-rules:
-  - apiGroups: ["argoproj.io"]
-    resources: ["workflowtaskresults"]
-    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $fullname }}-workflow
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ $fullname }}-workflow
-subjects:
-  - kind: ServiceAccount
-    name: {{ $fullname }}-workflow
-    namespace: {{ .Release.Namespace }}
 {{- end }}
