@@ -7,7 +7,7 @@
  * only ever fill a missing/empty local file — a present local copy always wins.
  */
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { Storage } from "@google-cloud/storage";
 
@@ -38,6 +38,16 @@ export function openBackupBucket(bucketName?: string): BackupBucket | null {
 const sha256 = (data: Buffer): string => createHash("sha256").update(data).digest("hex");
 const objectName = (file: string): string => `_backup/${file}`;
 
+/** Every store file is JSON, so an unparseable one (e.g. all NULs) is as good as missing. */
+const isJson = (data: Buffer): boolean => {
+  try {
+    JSON.parse(data.toString("utf8"));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Upload each store file whose content changed. Missing local files are skipped. */
 export async function backupStoreFiles(
   bucket: BackupBucket | null,
@@ -51,6 +61,10 @@ export async function backupStoreFiles(
       data = await readFile(`${dataDir}/${file}`);
     } catch {
       continue; // nothing local to back up yet
+    }
+    if (!isJson(data)) {
+      console.error(`  backup: ${file} is not valid JSON, keeping the last-good copy`);
+      continue;
     }
     const sum = sha256(data);
     const obj = bucket.file(objectName(file));
@@ -77,8 +91,8 @@ export async function restoreMissingFiles(
   let restored = 0;
   for (const file of files) {
     const local = `${dataDir}/${file}`;
-    const s = await stat(local).catch(() => null);
-    if (s && s.size > 0) continue; // local copy wins
+    const current = await readFile(local).catch(() => null);
+    if (current && isJson(current)) continue; // local copy wins
     const obj = bucket.file(objectName(file));
     const [exists] = await obj.exists();
     if (!exists) continue;

@@ -30,6 +30,7 @@ import { requestMember, approveMember, denyMember, getMember, listMembers, normE
 import { notifyOwner } from "./hermes.ts";
 import { randomBytes } from "node:crypto";
 import { buildAssetPlatform } from "./asset/platform.ts";
+import { db } from "./db.ts";
 
 const env = (k: string, d?: string): string => process.env[k] ?? d ?? "";
 
@@ -49,6 +50,9 @@ const SECURE = BASE_URL.startsWith("https://");
 
 const COOKIE = "bg_session";
 const app = new Hono();
+
+// Run pending migrations before serving.
+await db();
 
 // The permission used for anonymous public visitors: collection visible, secret
 // info (prices, for-sale, bidding) hidden.

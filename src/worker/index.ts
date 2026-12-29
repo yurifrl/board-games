@@ -2,7 +2,8 @@
  * Worker sidecar. Polls the Obsidian Local REST API and syncs everything the app
  * needs into a single volume: the game catalog, the users file, and covers.
  *
- *   bun run src/worker/index.ts           # long-running (polls every N ms)
+ *   bun run src/worker/index.ts           # long-running: polls every N ms, and
+ *                                         # syncs on POST :$SYNC_PORT/sync
  *   SYNC_ONCE=1 bun run src/worker/index.ts   # one cycle, then exit
  *
  * The app reads only from the volume; it never talks to Obsidian directly.
@@ -17,7 +18,8 @@ import { defaultObsidianConfig, listNotes, getNote } from "./obsidian.ts";
 import { parseGameNote, parseUsersNote } from "./parse.ts";
 import { enrichProviderData } from "./provider-data.ts";
 import { syncCalendar } from "../calendar.ts";
-import { writeCatalog, writeUsers, type UsersFile } from "../store.ts";
+import { loadCatalog, writeCatalog, writeUsers, type UsersFile } from "../store.ts";
+import { closeDb } from "../db.ts";
 import { backupStoreFiles, openBackupBucket, restoreMissingFiles } from "../backup.ts";
 
 const env = (k: string, d?: string): string => process.env[k] ?? d ?? "";
@@ -27,10 +29,12 @@ const OBSIDIAN_USERS_NOTE = env("OBSIDIAN_USERS_NOTE", "Yuri/Resources/Board Gam
 const DATA_DIR = env("DATA_DIR", "./data");
 const SYNC_INTERVAL_MS = Number(env("SYNC_INTERVAL_MS", "300000"));
 const SYNC_ONCE = env("SYNC_ONCE") === "1";
+const SYNC_PORT = Number(env("SYNC_PORT", "0"));
 const FORCE_RESYNC = env("RESYNC_COVERS") === "1";
 
-/** The Obsidian-derived state mirrored to GCS under `_backup/` (see src/backup.ts). */
-const STORE_BACKUP_FILES = ["catalog.json", "users.json"];
+/** Volume files mirrored to GCS under `_backup/` (see src/backup.ts). The catalog
+ * is in Postgres and rebuilds from Obsidian. */
+const STORE_BACKUP_FILES = ["users.json"];
 
 const slugOf = (url?: string) => url?.match(/jogo\/([^/?#]+)/)?.[1]?.toLowerCase();
 
@@ -48,17 +52,30 @@ async function syncCatalog(): Promise<Game[]> {
   const cfg = defaultObsidianConfig();
   const files = await listNotes(OBSIDIAN_INVENTORY_FOLDER, cfg);
   const games: Game[] = [];
-  for (const name of files) {
-    try {
-      const raw = await getNote(`${OBSIDIAN_INVENTORY_FOLDER}/${name}`, cfg);
-      const g = parseGameNote(raw);
-      if (g) games.push(g);
-    } catch (e) {
-      console.error(`  skip ${name}: ${(e as Error).message}`);
+  const queue = [...files];
+  await Promise.all(Array.from({ length: 8 }, async () => {
+    for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
+      try {
+        const g = parseGameNote(await getNote(`${OBSIDIAN_INVENTORY_FOLDER}/${name}`, cfg));
+        if (g) games.push(g);
+      } catch (e) {
+        console.error(`  skip ${name}: ${(e as Error).message}`);
+      }
     }
-  }
+  }));
   games.sort((a, b) => a.name.localeCompare(b.name));
   return games;
+}
+
+/** Save the freshly parsed notes before the slow provider and cover steps, keeping
+ * what the previous run added so nothing disappears from the page meanwhile. */
+async function publishNotes(games: Game[]): Promise<void> {
+  const previous = new Map((await loadCatalog(DATA_DIR, { force: true })).map((g) => [g.id, g]));
+  await writeCatalog(DATA_DIR, games.map((g) => {
+    const old = previous.get(g.id);
+    return { ...g, tint: old?.tint, facts: old?.facts, providerData: old?.providerData };
+  }));
+  console.log(`  catalog: published ${games.length} games`);
 }
 
 async function syncUsers(): Promise<void> {
@@ -114,6 +131,8 @@ async function cycle(): Promise<void> {
       await fn();
     } catch (e) {
       console.error(`  ${name} failed: ${(e as Error).message}`);
+      // A one-shot run that could not save the catalog must not report success.
+      if (SYNC_ONCE && name.startsWith("catalog-")) process.exitCode = 1;
     }
   };
 
@@ -136,6 +155,7 @@ async function cycle(): Promise<void> {
     games = await syncCatalog();
     console.log(`  catalog: ${games.length} games`);
   });
+  if (games.length) await step("catalog-publish", () => publishNotes(games));
   await step("users", async () => {
     await syncUsers();
     console.log(`  users: synced`);
@@ -158,10 +178,42 @@ async function cycle(): Promise<void> {
   console.log(`[${new Date().toISOString()}] sync done`);
 }
 
+// One cycle at a time. A request that arrives mid-cycle queues exactly one more.
+let running = false;
+let again = false;
+async function sync(): Promise<void> {
+  if (running) {
+    again = true;
+    return;
+  }
+  running = true;
+  try {
+    do {
+      again = false;
+      await cycle().catch((e) => console.error(`sync failed: ${(e as Error).message}`));
+    } while (again);
+  } finally {
+    running = false;
+  }
+}
+
 if (SYNC_ONCE) {
   await cycle();
+  await closeDb();
 } else {
-  await cycle();
-  setInterval(cycle, SYNC_INTERVAL_MS);
-  console.log(`worker polling every ${SYNC_INTERVAL_MS}ms (DATA_DIR=${DATA_DIR})`);
+  // Cluster-internal only (the event sensor), and all it can do is start a sync.
+  if (SYNC_PORT) {
+    Bun.serve({
+      port: SYNC_PORT,
+      async fetch(req) {
+        if (req.method !== "POST" || new URL(req.url).pathname !== "/sync") return new Response("not found\n", { status: 404 });
+        console.log(`[${new Date().toISOString()}] sync requested: ${(await req.text()).slice(0, 200)}${running ? " (queued)" : ""}`);
+        void sync();
+        return new Response("ok\n", { status: 202 });
+      },
+    });
+  }
+  setInterval(sync, SYNC_INTERVAL_MS);
+  console.log(`worker polling every ${SYNC_INTERVAL_MS}ms${SYNC_PORT ? `, POST :${SYNC_PORT}/sync` : ""} (DATA_DIR=${DATA_DIR})`);
+  await sync();
 }

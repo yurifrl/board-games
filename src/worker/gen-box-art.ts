@@ -18,6 +18,7 @@
 import { Storage } from "@google-cloud/storage";
 import type { Game } from "../games.ts";
 import { loadCatalog } from "../store.ts";
+import { closeDb } from "../db.ts";
 import { buildAssetPlatform } from "../asset/platform.ts";
 import { runPipeline } from "../asset/pipeline.ts";
 import { buildGenSources } from "../asset/gen/box-art.ts";
@@ -100,6 +101,7 @@ if (!apiKey) {
 }
 
 const games = await loadCatalog(DATA_DIR);
+await closeDb();
 const chosen = select(games, process.argv.slice(2));
 if (!chosen.length) {
   console.error("no games selected. usage: bun run gen-box-art <id ...> | --all | --name <prefix ...>");

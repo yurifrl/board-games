@@ -56,12 +56,12 @@ test("identical content is not re-uploaded; changed content is", async () => {
   const { bucket, saves } = fakeBucket();
   const dir = await dataDir();
   const path = join(dir, "catalog.json");
-  await writeFile(path, "v1");
+  await writeFile(path, '"v1"');
   await backupStoreFiles(bucket, dir, ["catalog.json"]);
   await backupStoreFiles(bucket, dir, ["catalog.json"]);
   expect(saves("_backup/catalog.json")).toBe(1); // unchanged → skipped
 
-  await writeFile(path, "v2");
+  await writeFile(path, '"v2"');
   await backupStoreFiles(bucket, dir, ["catalog.json"]);
   expect(saves("_backup/catalog.json")).toBe(2);
 });
@@ -75,13 +75,13 @@ test("backup skips files that do not exist locally", async () => {
 test("restore writes a missing local file from the backup", async () => {
   const { bucket } = fakeBucket();
   const dir = await dataDir();
-  await writeFile(join(dir, "catalog.json"), "good");
+  await writeFile(join(dir, "catalog.json"), '"good"');
   await backupStoreFiles(bucket, dir, ["catalog.json"]);
 
   const fresh = await dataDir();
   const restored = await restoreMissingFiles(bucket, fresh, ["catalog.json"]);
   expect(restored).toBe(1);
-  expect(await readFile(join(fresh, "catalog.json"), "utf8")).toBe("good");
+  expect(await readFile(join(fresh, "catalog.json"), "utf8")).toBe('"good"');
 });
 
 test("restore never overwrites a present local file", async () => {
@@ -100,14 +100,14 @@ test("restore never overwrites a present local file", async () => {
 test("restore replaces an empty (0-byte) local file", async () => {
   const { bucket } = fakeBucket();
   const dir = await dataDir();
-  await writeFile(join(dir, "catalog.json"), "good");
+  await writeFile(join(dir, "catalog.json"), '"good"');
   await backupStoreFiles(bucket, dir, ["catalog.json"]);
 
   const local = await dataDir();
   await writeFile(join(local, "catalog.json"), "");
   const restored = await restoreMissingFiles(bucket, local, ["catalog.json"]);
   expect(restored).toBe(1);
-  expect(await readFile(join(local, "catalog.json"), "utf8")).toBe("good");
+  expect(await readFile(join(local, "catalog.json"), "utf8")).toBe('"good"');
 });
 
 test("restore does nothing when no backup exists for the file", async () => {
@@ -121,4 +121,15 @@ test("null bucket: both ops are no-ops", async () => {
   await backupStoreFiles(null, dir, ["catalog.json"]);
   const restored = await restoreMissingFiles(null, dir, ["catalog.json"]);
   expect(restored).toBe(0);
+});
+
+test("a NUL-filled file is neither uploaded nor kept over the last-good copy", async () => {
+  const { bucket } = fakeBucket();
+  const dir = await dataDir();
+  await writeFile(join(dir, "users.json"), "[1]");
+  await backupStoreFiles(bucket, dir, ["users.json"]);
+  await writeFile(join(dir, "users.json"), "\0\0\0");
+  await backupStoreFiles(bucket, dir, ["users.json"]);
+  expect(await restoreMissingFiles(bucket, dir, ["users.json"])).toBe(1);
+  expect(await readFile(join(dir, "users.json"), "utf8")).toBe("[1]");
 });

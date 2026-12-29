@@ -41,15 +41,8 @@ export type Game = {
   providerData?: { bgg?: ProviderSnapshot; ludopedia?: ProviderSnapshot };
 };
 
-let cache: { at: number; games: Game[] } | null = null;
-const TTL_MS = 60_000;
-
-export async function loadGames(dataDir: string, opts: { force?: boolean } = {}): Promise<Game[]> {
-  if (!opts.force && cache && Date.now() - cache.at < TTL_MS) return cache.games;
-  const games = await loadCatalog(dataDir, opts);
-  cache = { at: Date.now(), games };
-  return games;
-}
+/** Caching lives in loadCatalog; a second layer here would delay synced changes. */
+export const loadGames = loadCatalog;
 
 export type GameGroup = { base: Game; expansions: Game[] };
 
