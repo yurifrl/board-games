@@ -2,7 +2,7 @@
 
 A Bun + Hono web app that renders a board-game collection server-side. A
 **worker sidecar** pulls the inventory, users, and covers from an Obsidian
-vault (via the [Obsidian Local REST API](https://github.com/coddingtonbear/obsidian-local-rest-api))
+vault, read straight from its GitHub repository (no running Obsidian needed),
 into a single volume; the app reads only from that volume. Whitelisted users
 sign in with a **stateless password login** (no database, no session store).
 Games flagged `for_sale: true` show a price and a **Make a bid** button that
@@ -11,7 +11,7 @@ opens WhatsApp with a prefilled message.
 ## Architecture
 
 ```
-Obsidian vault ──REST API──▶ Worker ──▶ Volume (DATA_DIR)
+Obsidian vault (GitHub) ────▶ Worker ──▶ Volume (DATA_DIR)
                                    ├── catalog.json   (flattened games)
                                    ├── users.json     (roles + permanent users)
                                    ├── covers/<key>/  (cover cache)
@@ -21,13 +21,12 @@ Obsidian vault ──REST API──▶ Worker ──▶ Volume (DATA_DIR)
 ```
 
 - **Worker** (`src/worker/`): long-running sidecar (or one-shot via `SYNC_ONCE=1`).
-  Polls the Obsidian REST API every `SYNC_INTERVAL_MS`, parses the inventory
+  Reads the vault every `SYNC_INTERVAL_MS` and on `POST /sync`, parses the inventory
   `.md` notes + `Users.md`, and writes `catalog.json` + `users.json` (atomic).
-  Then runs the cover pipeline into `covers/`. Self-signed TLS bypass is
-  worker-only.
+  Then runs the cover pipeline into `covers/`.
 - **App** (`src/index.ts`): reads `catalog.json` + `users.json` from the volume,
   groups games, applies the viewer's permission, and server-renders the page.
-  Never talks to Obsidian directly.
+  Never reads the vault.
 - **Temp users** (`tmp-users.jsonl`): runtime state created by the admin invite
   flow; lives in the volume, the worker never touches it.
 
@@ -110,8 +109,9 @@ sale_price: "R$ 250,00"   # optional; falls back to `price`
 | `AUTH_SECRET` | — | HMAC secret for session cookies (generate: `openssl rand -hex 32`) |
 | `BASE_URL` | `http://localhost:3000` | Public base URL (cookie Secure flag auto-set on https) |
 | `WHATSAPP_NUMBER` | — | WhatsApp number in international format, digits only |
-| `OBSIDIAN_API_URL` | — | Obsidian Local REST API base URL for sync and admin |
-| `OBSIDIAN_API_KEY` | — | Obsidian API key for sync and admin |
+| `OBSIDIAN_REPO` | — | Vault repository, `owner/name`, for sync and admin |
+| `OBSIDIAN_GITHUB_TOKEN` | — | GitHub token that can read and write that repository |
+| `OBSIDIAN_BRANCH` | `main` | Vault branch |
 | `OBSIDIAN_INVENTORY_FOLDER` | `Yuri/Resources/Board Games/Inventory` | Vault folder (worker) |
 | `OBSIDIAN_USERS_NOTE` | `Yuri/Resources/Board Games/Users.md` | Users note path (worker) |
 | `SYNC_INTERVAL_MS` | `300000` | Worker poll interval (worker only) |
@@ -126,8 +126,7 @@ SYNC_ONCE=1 bun run src/worker/index.ts   # one-shot sync from Obsidian → ./da
 bun run dev                                # app reads from ./data
 ```
 
-The worker needs the Obsidian Local REST API plugin running (default port 27124)
-and both `OBSIDIAN_API_URL` (e.g. `https://localhost:27124`) and `OBSIDIAN_API_KEY` set.
+The worker needs `OBSIDIAN_REPO` and `OBSIDIAN_GITHUB_TOKEN` set.
 
 ### Worker (sync catalog + covers)
 
@@ -193,10 +192,11 @@ Parameters: `all` (`true`/`false`, default `true` — every game) and `name`
 
 ## Deploy (k8s)
 
-The [Helm chart](chart/README.md) sets `OBSIDIAN_API_URL` from `obsidianApiUrl`
+The [Helm chart](chart/README.md) sets `OBSIDIAN_REPO` from `obsidian.repo`
 for startup sync, the worker, Argo Workflows and the admin UI. The catalog reads
 the synced data from `/data`. The Secret named by `secretName` supplies
-`OBSIDIAN_API_KEY`, `AUTH_SECRET` and optional provider credentials.
+`AUTH_SECRET` and optional provider credentials; `obsidian.secretName` holds the
+vault's `GITHUB_TOKEN`.
 
 ## Endpoints
 

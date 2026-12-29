@@ -1,7 +1,7 @@
 # Runtime image — code only. No data baked in.
 # All state lives on a single volume (DATA_DIR): catalog.json, users.json,
 # covers/, tmp-users.jsonl. The worker sidecar populates catalog + users from
-# the Obsidian Local REST API; the app reads from the volume only.
+# the vault's GitHub repository; the app never reads the vault.
 FROM oven/bun:1-alpine AS deps
 WORKDIR /app
 COPY package.json ./

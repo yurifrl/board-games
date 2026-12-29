@@ -1,12 +1,12 @@
 /**
- * Worker sidecar. Polls the Obsidian Local REST API and syncs everything the app
- * needs into a single volume: the game catalog, the users file, and covers.
+ * Worker sidecar. Reads the Obsidian vault from GitHub and syncs everything the
+ * app needs: the game catalog, the users file, and covers.
  *
  *   bun run src/worker/index.ts           # long-running: polls every N ms, and
  *                                         # syncs on POST :$SYNC_PORT/sync
  *   SYNC_ONCE=1 bun run src/worker/index.ts   # one cycle, then exit
  *
- * The app reads only from the volume; it never talks to Obsidian directly.
+ * The public app reads only what this stored; it never reads the vault.
  */
 import { type Game } from "../games.ts";
 import { buildAssetPlatform } from "../asset/platform.ts";
@@ -14,7 +14,7 @@ import { runPipeline } from "../asset/pipeline.ts";
 import { dominantColor } from "../asset/tint.ts";
 import type { AssetService } from "../asset/service.ts";
 import type { Entity } from "../asset/types.ts";
-import { defaultObsidianConfig, listNotes, getNote } from "./obsidian.ts";
+import { INVENTORY_FOLDER, getNote, readNotes } from "./obsidian.ts";
 import { parseGameNote, parseUsersNote } from "./parse.ts";
 import { enrichProviderData } from "./provider-data.ts";
 import { syncCalendar } from "../calendar.ts";
@@ -24,7 +24,6 @@ import { backupStoreFiles, openBackupBucket, restoreMissingFiles } from "../back
 
 const env = (k: string, d?: string): string => process.env[k] ?? d ?? "";
 
-const OBSIDIAN_INVENTORY_FOLDER = env("OBSIDIAN_INVENTORY_FOLDER", "Yuri/Resources/Board Games/Inventory");
 const OBSIDIAN_USERS_NOTE = env("OBSIDIAN_USERS_NOTE", "Yuri/Resources/Board Games/Users.md");
 const DATA_DIR = env("DATA_DIR", "./data");
 const SYNC_INTERVAL_MS = Number(env("SYNC_INTERVAL_MS", "300000"));
@@ -49,20 +48,8 @@ function toEntity(g: Game): Entity {
 }
 
 async function syncCatalog(): Promise<Game[]> {
-  const cfg = defaultObsidianConfig();
-  const files = await listNotes(OBSIDIAN_INVENTORY_FOLDER, cfg);
-  const games: Game[] = [];
-  const queue = [...files];
-  await Promise.all(Array.from({ length: 8 }, async () => {
-    for (let name = queue.pop(); name !== undefined; name = queue.pop()) {
-      try {
-        const g = parseGameNote(await getNote(`${OBSIDIAN_INVENTORY_FOLDER}/${name}`, cfg));
-        if (g) games.push(g);
-      } catch (e) {
-        console.error(`  skip ${name}: ${(e as Error).message}`);
-      }
-    }
-  }));
+  const notes = await readNotes(INVENTORY_FOLDER);
+  const games = notes.map((n) => parseGameNote(n.text)).filter((g): g is Game => g !== null);
   games.sort((a, b) => a.name.localeCompare(b.name));
   return games;
 }
@@ -79,8 +66,7 @@ async function publishNotes(games: Game[]): Promise<void> {
 }
 
 async function syncUsers(): Promise<void> {
-  const cfg = defaultObsidianConfig();
-  const raw = await getNote(OBSIDIAN_USERS_NOTE, cfg);
+  const raw = await getNote(OBSIDIAN_USERS_NOTE);
   const parsed = parseUsersNote(raw);
   const data: UsersFile = {
     defaultRole: parsed.defaultRole,

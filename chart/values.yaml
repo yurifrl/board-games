@@ -2,7 +2,7 @@
 # The app image is PUBLIC (code only). Everything private comes at runtime.
 # All state lives on a single volume (DATA_DIR): catalog.json, users.json,
 # covers/, tmp-users.jsonl. The worker sidecar syncs catalog + users + covers
-# from the Obsidian Local REST API; the app reads from the volume only.
+# from the vault's GitHub repository; the app never reads the vault.
 
 image:
   repository: ghcr.io/OWNER/board-games
@@ -26,11 +26,15 @@ admin:
   enabled: true
   port: 8081
 
-# In-cluster REST proxy used by the sync worker, workflows and admin UI.
-# For an external Obsidian instance, override this with the plugin base URL.
-obsidianApiUrl: http://obsidian.obsidian.svc:27124
+# The Obsidian vault is read and written through its GitHub repository; the
+# sync worker, workflows and admin UI need no running Obsidian.
+obsidian:
+  repo: ""          # owner/name of the vault repository (required)
+  branch: main
+  # Secret with a GITHUB_TOKEN key that can read and write that repository.
+  secretName: board-games-vault
 
-# ── worker sidecar: syncs from the Obsidian Local REST API ───────────────────
+# ── worker sidecar: syncs from the vault on GitHub ───────────────────────────
 worker:
   intervalSeconds: 300
   # The worker sidecar listens here; POST /sync starts a sync at once.
@@ -38,14 +42,9 @@ worker:
   # Vault folder + note the worker reads.
   inventoryFolder: Yuri/Resources/Board Games/Inventory
   usersNote: Yuri/Resources/Board Games/Users.md
-  # When enabled, an argo-events Sensor calls the sidecar after every successful
-  # obsidian vault-sync (which a push to the vault repo triggers).
+  # Point the vault repository's push webhook at POST /sync to publish at once.
   workflow:
-    enabled: false
-    # The Sensor that calls the sidecar after each Succeeded vault-sync Workflow.
-    # Turn off when whatever pulls the vault calls POST /sync itself.
-    watchVaultSync: true
-    obsidianNamespace: obsidian
+    enabled: false  # install the on-demand box-art WorkflowTemplate
 
 # ── persistence: single volume for all state ─────────────────────────────────
 cache:
@@ -58,7 +57,7 @@ cache:
 databaseSecretName: ""
 
 # ── secrets the USER MUST PROVIDE ────────────────────────────────────────────
-# Secret holding: OBSIDIAN_API_KEY, AUTH_SECRET, (opt) WHATSAPP_NUMBER,
+# Secret holding: AUTH_SECRET, (opt) WHATSAPP_NUMBER,
 # (opt) LUDOPEDIA_ACCESS_TOKEN / LUDOPEDIA_COOKIE for cover fetches.
 # Provide via 1Password/ExternalSecret named `secretName`.
 secretName: board-games
@@ -70,7 +69,7 @@ secretName: board-games
 # The URL signing secret reuses AUTH_SECRET from `secretName`.
 # The worker also mirrors catalog.json + users.json to `_backup/<file>` in this
 # bucket (sha256-gated) and restores from it on a fresh/empty volume — last-good
-# data survives even while Obsidian is down. BACKUP_GCS_BUCKET overrides.
+# data survives even while the vault is unreachable. BACKUP_GCS_BUCKET overrides.
 assetsGcsBucket: ""
 gcsSecretName: board-games-gcs-creds
 

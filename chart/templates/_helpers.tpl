@@ -10,17 +10,9 @@ Workflow so the two modes never drift. Callers add SYNC_ONCE for one-shot runs.
 - name: SYNC_INTERVAL_MS
   value: {{ (mul .Values.worker.intervalSeconds 1000) | quote }}
 {{- include "board-games.databaseEnv" . }}
-- name: OBSIDIAN_API_URL
-  value: {{ .Values.obsidianApiUrl | quote }}
-- name: OBSIDIAN_INVENTORY_FOLDER
-  value: {{ .Values.worker.inventoryFolder | quote }}
+{{- include "board-games.obsidianEnv" . }}
 - name: OBSIDIAN_USERS_NOTE
   value: {{ .Values.worker.usersNote | quote }}
-- name: OBSIDIAN_API_KEY
-  valueFrom:
-    secretKeyRef:
-      name: {{ .Values.secretName }}
-      key: OBSIDIAN_API_KEY
 - name: LUDOPEDIA_ACCESS_TOKEN
   valueFrom:
     secretKeyRef:
@@ -45,6 +37,23 @@ Workflow so the two modes never drift. Callers add SYNC_ONCE for one-shot runs.
 - name: GOOGLE_APPLICATION_CREDENTIALS
   value: /var/secrets/gcp/key.json
 {{- end }}
+{{- end -}}
+
+{{/* The vault repository, for every container that reads or writes notes. */}}
+{{- define "board-games.obsidianEnv" }}
+- name: OBSIDIAN_REPO
+  value: {{ required "obsidian.repo (owner/name of the vault repository) is required" .Values.obsidian.repo | quote }}
+- name: OBSIDIAN_BRANCH
+  value: {{ .Values.obsidian.branch | quote }}
+- name: OBSIDIAN_INVENTORY_FOLDER
+  value: {{ .Values.worker.inventoryFolder | quote }}
+# Optional so that a missing Secret stops syncing, not the whole site.
+- name: OBSIDIAN_GITHUB_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.obsidian.secretName }}
+      key: GITHUB_TOKEN
+      optional: true
 {{- end -}}
 
 {{/* DATABASE_URL, for every container that reads or writes the catalog. */}}

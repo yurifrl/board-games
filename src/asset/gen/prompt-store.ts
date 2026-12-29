@@ -2,20 +2,23 @@
  * Obsidian-backed prompt store. The global house style lives in the vault's
  * Inventory note frontmatter (`box-art/style`), editable live from the admin,
  * so tuning the look of every generated cover never needs a deploy. Reads fall
- * back to the built-in {@link BASE_STYLE} when the field is empty or Obsidian
+ * back to the built-in {@link BASE_STYLE} when the field is empty or the vault
  * isn't configured.
  */
 import { BASE_STYLE } from "./box-art.ts";
-import { getFrontmatter, setFrontmatter, findNotePath } from "../../worker/obsidian.ts";
+import {
+  INVENTORY_FOLDER,
+  findNotePath,
+  getFrontmatter,
+  obsidianEnabled,
+  setFrontmatter,
+} from "../../worker/obsidian.ts";
 
-const INVENTORY_NOTE =
-  process.env.OBSIDIAN_INVENTORY_NOTE || "Yuri/Resources/Board Games/Inventory/Inventory.md";
+export { obsidianEnabled };
+
+const INVENTORY_NOTE = process.env.OBSIDIAN_INVENTORY_NOTE || `${INVENTORY_FOLDER}/Inventory.md`;
 const STYLE_FIELD = "box-art/style";
 const ART_FIELD = "box-art/description";
-
-export function obsidianEnabled(): boolean {
-  return !!(process.env.OBSIDIAN_API_URL && process.env.OBSIDIAN_API_KEY);
-}
 
 /** Effective global house style: the Obsidian field, else BASE_STYLE. */
 export async function loadGlobalStyle(): Promise<string> {

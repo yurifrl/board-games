@@ -50,6 +50,15 @@ export function parseGameNote(raw: string): Game | null {
   return mapGame(fm, body);
 }
 
+/** A double-quoted value with its escapes (`\\n`, `\\"`) resolved. */
+function unescapeQuoted(val: string): string {
+  try {
+    return String(JSON.parse(val));
+  } catch {
+    return val.slice(1, -1);
+  }
+}
+
 /**
  * Minimal YAML frontmatter parser tailored to the Obsidian board-game notes.
  * Handles: `key: "quoted"`, `key: bare`, `key: []`, `key: ["a","b"]`, `key: true`.
@@ -79,8 +88,7 @@ export function parseFrontmatter(raw: string): { fm: Record<string, unknown>; bo
     }
     const quoted = (val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"));
     if (quoted) {
-      val = val.slice(1, -1);
-      fm[key] = val;
+      fm[key] = val.startsWith('"') ? unescapeQuoted(val) : val.slice(1, -1);
       continue;
     }
     if (val === "true") fm[key] = true;
@@ -128,8 +136,8 @@ function mapGame(fm: Record<string, unknown>, body: string): Game | null {
   };
 }
 
-/** Parse only the YAML frontmatter block (between `---` fences) with a real parser. */
-function frontmatterBlock(raw: string): string {
+/** The YAML between the `---` fences, for a real parser. */
+export function frontmatterBlock(raw: string): string {
   if (!raw.startsWith("---")) return "";
   const end = raw.indexOf("\n---", 3);
   if (end === -1) return "";
@@ -142,7 +150,8 @@ export function parseUsersNote(raw: string): {
   roles: Record<string, Record<string, boolean>>;
   users: { identifier: string; password: string; role: string }[];
 } {
-  const fm = (parseYaml(frontmatterBlock(raw)) ?? {}) as Record<string, unknown>;
+  // Plain errors: the default ones quote the source line, which holds passwords.
+  const fm = (parseYaml(frontmatterBlock(raw), { prettyErrors: false }) ?? {}) as Record<string, unknown>;
   const roles = (fm["roles"] ?? {}) as Record<string, Record<string, boolean>>;
   const defaultRole = String(fm["defaultRole"] ?? "viewer");
 

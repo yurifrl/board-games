@@ -21,9 +21,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
-        # Worker: syncs from the Obsidian Local REST API on start, every
-        # worker.intervalSeconds, and on POST /sync (the event sensor). The app
-        # never talks to Obsidian.
+        # Worker: syncs from the vault on GitHub on start, every
+        # worker.intervalSeconds, and on POST /sync (the push webhook). The app
+        # never reads the vault.
         - name: worker
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
@@ -116,8 +116,9 @@ spec:
             - name: GOOGLE_APPLICATION_CREDENTIALS
               value: /var/secrets/gcp/key.json
             {{- end }}
-            # Provider keys for face generation + Obsidian for art-note/global
-            # style write-back. Same secret the app uses.
+            # Provider keys for face generation (same secret the app uses) + the
+            # vault, for art-note/global style write-back.
+            {{- include "board-games.obsidianEnv" . | nindent 12 }}
             - name: OPENAI_API_KEY
               valueFrom:
                 secretKeyRef:
@@ -138,14 +139,6 @@ spec:
                   name: {{ .Values.secretName }}
                   key: OPENROUTER_API_KEY
                   optional: true
-            - name: OBSIDIAN_API_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.secretName }}
-                  key: OBSIDIAN_API_KEY
-                  optional: true
-            - name: OBSIDIAN_API_URL
-              value: {{ .Values.obsidianApiUrl | quote }}
           volumeMounts:
             - name: data
               mountPath: /data
